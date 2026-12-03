@@ -39,47 +39,84 @@ module.exports = (io) => {
     });
 
     // Create Room
-    router.get("/create_room/:name/:password", (req, res) => {
-        let name = req.params.name.substring(5);
-        let password = req.params.password.substring(9);
-
-        if (name === "") name = generateRoomName();
-
-        const id = uuidv4().replace(/-/g, "");
-        roomManager.createRoom(id, name, password);
-
-        res.redirect("/room/" + id + "/password:" + password);
-        io.to("lobby").emit("rooms_changed");
-    });
-
-    // Get Room Password
-    router.get("/room_password/:id", (req, res) => {
-        const room = roomManager.getRoom(req.params.id);
-        res.send(room ? room.password : "");
-    });
-
-    // Room Page
-    router.get("/room/:id/:password", (req, res) => {
-        const id = req.params.id;
-        const password = req.params.password;
-
+    router.post("/create_room", (req, res) => {
         if (!req.session.userId) {
             req.session.userId = uuidv4().replace(/-/g, "");
             req.session.name = "Guest";
         }
 
-        const room = roomManager.getRoom(id);
-        if (!room) return res.redirect("/");
-        if (room.password !== password.substring(9)) return res.redirect("/");
+        let name = typeof req.body.name === "string" ? req.body.name.trim() : "";
+        const password = typeof req.body.password === "string" ? req.body.password : "";
+        if (name === "") name = generateRoomName();
 
-        const playerIds = room.players.map((p) => p.id);
-        if (!playerIds.includes(req.session.userId)) {
-            if (room.state !== "l" || room.players.length > 3) {
-                return res.redirect("/");
+        const id = uuidv4().replace(/-/g, "");
+        roomManager.createRoom(id, name, password);
+        req.session.roomId = id;
+
+        res.json({ redirect: "/room/" + id });
+        io.to("lobby").emit("rooms_changed");
+    });
+
+    // Join Room
+    router.post("/join_room", (req, res) => {
+        if (!req.session.userId) {
+            req.session.userId = uuidv4().replace(/-/g, "");
+            req.session.name = "Guest";
+        }
+
+        const id = typeof req.body.roomId === "string" ? req.body.roomId : "";
+        const password = typeof req.body.password === "string" ? req.body.password : "";
+        const room = roomManager.getRoom(id);
+
+        if (!room) {
+            return res.status(404).json({
+                error: "not_found",
+                message: "That room no longer exists.",
+            });
+        }
+
+        if (!room.checkPassword(password)) {
+            return res.status(403).json({
+                error: "wrong_password",
+                message: "Incorrect password.",
+            });
+        }
+
+        const isPlayer = room.players.some((p) => p.id === req.session.userId);
+        if (!isPlayer) {
+            if (room.state !== "l") {
+                return res.status(409).json({
+                    error: "game_started",
+                    message: "That game has already started.",
+                });
+            }
+            if (room.players.length > 3) {
+                return res.status(409).json({
+                    error: "room_full",
+                    message: "That room is full.",
+                });
             }
         }
 
         req.session.roomId = id;
+        res.json({ redirect: "/room/" + id });
+    });
+
+    // Room Page
+    router.get("/room/:id", (req, res) => {
+        if (!req.session.userId) {
+            req.session.userId = uuidv4().replace(/-/g, "");
+            req.session.name = "Guest";
+        }
+
+        const id = req.params.id;
+        const room = roomManager.getRoom(id);
+        if (!room) return res.redirect("/");
+
+        if (req.session.roomId !== id) {
+            return res.redirect("/?join=" + encodeURIComponent(id));
+        }
+
         res.render("room", { session: req.session, cards: CARDS });
     });
 

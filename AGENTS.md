@@ -36,7 +36,7 @@ Handles all Socket.io events:
 ## Setup & Running
 
 ### Prerequisites
-*   Node.js (v14+ recommended)
+*   Node.js 20 or later
 *   npm
 
 ### Installation
@@ -45,10 +45,12 @@ npm install
 ```
 
 ### Configuration
-Create a `.env` file (optional, defaults provided):
+Copy `.env.example` to `.env`. Production requires `SESSION_SECRET`; local
+development falls back to an insecure development secret.
 ```env
 PORT=3000
 SESSION_SECRET=your_secret_key
+COOKIE_SECURE=false
 ```
 
 ### Start Server

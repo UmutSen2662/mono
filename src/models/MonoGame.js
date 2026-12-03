@@ -1,12 +1,19 @@
+const { randomBytes, scryptSync, timingSafeEqual } = require("node:crypto");
 const { v4: uuidv4 } = require("uuid");
 const { mod, shuffle } = require("../utils");
 const { GAME_STATES, AI_NAMES } = require("../constants");
 
 class MonoGame {
+    #passwordHash = null;
+
     constructor(id, name, password) {
         this.id = id;
         this.name = name;
-        this.password = password;
+
+        if (password) {
+            const salt = randomBytes(16).toString("hex");
+            this.#passwordHash = `${salt}:${scryptSync(password, salt, 64).toString("hex")}`;
+        }
 
         // Game State
         this.players = [];
@@ -21,6 +28,14 @@ class MonoGame {
 
         // Internal tracking to prevent "Ghost Bot" moves
         this.matchId = 0;
+    }
+
+    checkPassword(password) {
+        if (this.#passwordHash === null) return password === "";
+
+        const [salt, stored] = this.#passwordHash.split(":");
+        const candidate = scryptSync(password, salt, 64);
+        return timingSafeEqual(Buffer.from(stored, "hex"), candidate);
     }
 
     // --- Player Management ---

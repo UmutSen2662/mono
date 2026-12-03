@@ -22,10 +22,26 @@
     };
 
     let room_search = null;
+    let join_room_id = null;
     document.addEventListener("DOMContentLoaded", () => {
         room_search = document.getElementById("room_search");
         room_interval();
+
+        const joinId = new URLSearchParams(window.location.search).get("join");
+        if (joinId) open_room_modal(joinId);
     });
+
+    async function postJson(url, body) {
+        const response = await fetch(url, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+            },
+            body: JSON.stringify(body),
+        });
+        return response.json().catch(() => ({}));
+    }
+
     const get_rooms = throttle(() => {
         fetch("/get_rooms", {
             method: "post",
@@ -63,30 +79,55 @@
         });
     }, 1000);
 
-    function create_room() {
-        let name = document.getElementById("room_name").value;
-        let password = document.getElementById("room_password").value;
-        window.location.href = "/create_room/name:" + name + "/password:" + password;
+    async function create_room() {
+        const name = document.getElementById("room_name").value;
+        const password = document.getElementById("room_password").value;
+        const result = await postJson("/create_room", { name, password });
+        if (result.redirect) {
+            window.location.href = result.redirect;
+            return;
+        }
+        alert(result.message || "Could not create the room.");
     }
 
-    function open_room_modal(id) {
-        fetch(`/room_password/${id}`)
-            .then((response) => response.text())
-            .then((password) => {
-                if (password == "") {
-                    window.location.href = `/room/${id}/password:`;
-                } else {
-                    document.getElementById("join_room_button").addEventListener("click", () => {
-                        if (password == document.getElementById("join_room_password").value) {
-                            window.location.href = `/room/${id}/password:${password}`;
-                        } else {
-                            document.getElementById("join_room_password").value = "";
-                            document.getElementById("join_room_password").placeholder = "Incorrect password";
-                        }
-                    });
-                }
-            });
-        document.getElementById("join_room_modal").showModal();
+    async function open_room_modal(id) {
+        const result = await postJson("/join_room", { roomId: id, password: "" });
+        if (result.redirect) {
+            window.location.href = result.redirect;
+            return;
+        }
+        if (result.error === "wrong_password") {
+            join_room_id = id;
+            const input = document.getElementById("join_room_password");
+            input.value = "";
+            input.placeholder = "Enter password";
+            document.getElementById("join_room_modal").showModal();
+            return;
+        }
+        alert(result.message || "Could not join the room.");
+    }
+
+    async function join_room() {
+        const input = document.getElementById("join_room_password");
+        const result = await postJson("/join_room", {
+            roomId: join_room_id,
+            password: input.value,
+        });
+        if (result.redirect) {
+            window.location.href = result.redirect;
+            return;
+        }
+        if (result.error === "wrong_password") {
+            input.value = "";
+            input.placeholder = "Incorrect password";
+            return;
+        }
+        alert(result.message || "Could not join the room.");
+    }
+
+    function close_join_modal() {
+        document.getElementById("join_room_modal").close();
+        history.replaceState(null, "", window.location.pathname);
     }
 </script>
 
@@ -123,17 +164,17 @@
     <div>
         <span>Create Room</span>
         <input type="text" id="room_name" placeholder="Enter room name" />
-        <input type="text" id="room_password" placeholder="Set password (optional)" />
+        <input type="password" id="room_password" placeholder="Set password (optional)" autocomplete="new-password" />
         <button id="back_button" onclick="document.getElementById('create_room_modal').close()">Back</button>
         <button id="create_room_button" onclick="create_room()">Create</button>
     </div>
 </dialog>
 
-<dialog id="join_room_modal">
+<dialog id="join_room_modal" onclose="history.replaceState(null, '', window.location.pathname)">
     <div>
         <span>Join Room</span>
-        <input type="text" id="join_room_password" placeholder="Enter password" />
-        <button id="back_button" onclick="document.getElementById('join_room_modal').close()">Back</button>
-        <button id="join_room_button">Join</button>
+        <input type="password" id="join_room_password" placeholder="Enter password" autocomplete="current-password" />
+        <button id="back_button" onclick="close_join_modal()">Back</button>
+        <button id="join_room_button" onclick="join_room()">Join</button>
     </div>
 </dialog>

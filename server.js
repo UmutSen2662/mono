@@ -16,19 +16,30 @@ const io = new Server(server);
 
 // --- Configuration ---
 const PORT = process.env.PORT || 3000;
-const SESSION_SECRET = process.env.SESSION_SECRET || "fallback_secret";
+const isProduction = process.env.NODE_ENV === "production";
+const SESSION_SECRET = process.env.SESSION_SECRET;
+
+if (!SESSION_SECRET && isProduction) {
+    throw new Error("SESSION_SECRET must be set when NODE_ENV=production");
+}
+
+if (!SESSION_SECRET) {
+    console.warn("SESSION_SECRET is not set; using an insecure development secret.");
+}
 
 // Trust Caddy
 app.set("trust proxy", 1);
 
 // --- Middleware ---
 const sessionMiddleware = session({
-    secret: SESSION_SECRET,
+    secret: SESSION_SECRET || "dev-only-insecure-secret",
     resave: true,
     saveUninitialized: true,
     cookie: {
         maxAge: 24 * 60 * 60 * 1000,
-        secure: false, // Set to true ONLY if you are sure Caddy is passing https headers correctly
+        secure: process.env.COOKIE_SECURE === "true",
+        httpOnly: true,
+        sameSite: "lax",
     },
 });
 
