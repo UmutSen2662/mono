@@ -10,7 +10,7 @@ one.
 
 **[Play it live](https://mono.umutsen.dev)** — works in any modern browser
 
-![Mono game table](docs/screenshots/02-game.webp)
+![Mono game table](docs/screenshots/03-game.webp)
 
 *The game table, with your hand, hidden opponents, and the shared discard pile.*
 
@@ -32,6 +32,16 @@ one.
   the room is removed when the last human leaves. A second open room tab keeps
   the seat human until the last one disconnects.
 - **Adds sound and music.** Toggle both from the corner controls.
+
+## Screenshots
+
+![Mono home screen](docs/screenshots/01-home.webp)
+
+*The first screen: choose a name, search open rooms, or create one.*
+
+![Mono room menu after a win](docs/screenshots/04-win.webp)
+
+*Back in the room menu after a round: one win recorded, everyone else on zero.*
 
 ## How it works
 
@@ -81,7 +91,7 @@ npm start
 The app opens at http://localhost:3000. Open it in two browser windows to test a
 multiplayer room, or add a bot in the lobby.
 
-![Mono room lobby with two AI players](docs/screenshots/01-lobby.webp)
+![Mono room lobby with two AI players](docs/screenshots/02-lobby.webp)
 
 *The room lobby, with two bots filling the other seats.*
 
