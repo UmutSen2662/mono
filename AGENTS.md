@@ -31,7 +31,7 @@ Handles all Socket.io events:
 *   `connection`/`disconnect`: Manages player sessions and room joining/leaving.
 *   `player_ready`: Triggers game start checks.
 *   `play_card`/`draw_card`: Executes moves on the `MonoGame` instance.
-*   `room_update`: Broadcasts the entire game state to all clients in a room after every change.
+*   `room_update`: Sends each client a per-player filtered room snapshot after every change.
 
 ## Setup & Running
 

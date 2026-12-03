@@ -1,7 +1,6 @@
-const { randomBytes, scryptSync, timingSafeEqual } = require("node:crypto");
-const { v4: uuidv4 } = require("uuid");
+const { randomBytes, randomUUID, scryptSync, timingSafeEqual } = require("node:crypto");
 const { mod, shuffle } = require("../utils");
-const { GAME_STATES, AI_NAMES } = require("../constants");
+const { GAME_STATES, AI_NAMES, MAX_PLAYERS } = require("../constants");
 
 class MonoGame {
     #passwordHash = null;
@@ -9,6 +8,7 @@ class MonoGame {
     constructor(id, name, password) {
         this.id = id;
         this.name = name;
+        this.createdAt = Date.now();
 
         if (password) {
             const salt = randomBytes(16).toString("hex");
@@ -25,9 +25,16 @@ class MonoGame {
         this.current_player = 0;
         this.reversed = false;
         this.plus = 1;
+        this.awaiting_color = false;
+        this.drawn_this_turn = false;
 
         // Internal tracking to prevent "Ghost Bot" moves
         this.matchId = 0;
+        this.botTimer = null;
+
+        // Opaque per-card ids so clients can animate opponents' cards without
+        // receiving the card faces.
+        this.cardTokens = new Map();
     }
 
     checkPassword(password) {
@@ -41,6 +48,8 @@ class MonoGame {
     // --- Player Management ---
     addPlayer(id, name, isBot = false) {
         if (this.state !== GAME_STATES.LOBBY) return false;
+        if (this.players.length >= MAX_PLAYERS) return false;
+        if (this.players.some((p) => p.id === id)) return false;
 
         this.players.push({
             id: id,
@@ -54,6 +63,8 @@ class MonoGame {
     }
 
     removePlayer(id) {
+        if (!this.players.some((p) => p.id === id)) return false;
+
         this.players = this.players.filter((p) => p.id !== id);
         // Force unready to prevent race conditions
         this.players.forEach((p) => {
@@ -64,9 +75,14 @@ class MonoGame {
         if (this.state !== GAME_STATES.LOBBY) {
             this.resetToLobby();
         }
+
+        return true;
     }
 
     addBot() {
+        if (this.state !== GAME_STATES.LOBBY) return false;
+        if (this.players.length >= MAX_PLAYERS) return false;
+
         const currentNames = this.players.map((p) => p.name);
         const availableNames = AI_NAMES.filter((n) => !currentNames.includes(n));
         const name =
@@ -74,7 +90,7 @@ class MonoGame {
                 ? availableNames[Math.floor(Math.random() * availableNames.length)]
                 : "Bot " + Math.floor(Math.random() * 100);
 
-        this.addPlayer(uuidv4().replace(/-/g, ""), name, true);
+        return this.addPlayer(randomUUID().replace(/-/g, ""), name, true);
     }
 
     setReady(playerId, status) {
@@ -94,6 +110,8 @@ class MonoGame {
         this.reversed = false;
         this.current_player = 0;
         this.plus = 1;
+        this.awaiting_color = false;
+        this.drawn_this_turn = false;
 
         this._setupDeck();
         this._dealCards();
@@ -104,6 +122,20 @@ class MonoGame {
     resetToLobby() {
         this.state = GAME_STATES.LOBBY;
         this.matchId++;
+        this.current_player = 0;
+        this.reversed = false;
+        this.plus = 1;
+        this.awaiting_color = false;
+        this.drawn_this_turn = false;
+        this.deck = [];
+        this.discard = [];
+        this.cardTokens = new Map();
+
+        if (this.botTimer) {
+            clearTimeout(this.botTimer);
+            this.botTimer = null;
+        }
+
         this.players.forEach((p) => {
             p.hand = [];
             if (!p.bot) p.ready = false;
@@ -112,11 +144,20 @@ class MonoGame {
 
     // --- Gameplay Actions ---
     drawCard(playerId) {
-        if (this.state === GAME_STATES.LOBBY) return;
+        if (this.state === GAME_STATES.LOBBY) return false;
+        if (this.awaiting_color) return false;
+        if (this.drawn_this_turn) return false;
 
-        if (this.players[this.current_player].id !== playerId) return;
+        const current = this.players[this.current_player];
+        if (!current || current.id !== playerId) return false;
 
         if (this.deck.length < this.plus + 1) this._recycleDiscard();
+        if (this.deck.length === 0) {
+            this.state = GAME_STATES.PLAYING;
+            this.plus = 1;
+            this._nextTurn();
+            return true;
+        }
 
         // Must play check
         if (this.plus !== 1) {
@@ -130,6 +171,7 @@ class MonoGame {
             const topCard = this.discard[this.discard.length - 1];
 
             this._giveCards(this.current_player, 1);
+            this.drawn_this_turn = true;
 
             if (!this._isPlayable(topCard, newCard)) {
                 this._nextTurn();
@@ -137,10 +179,12 @@ class MonoGame {
         }
 
         if (this.state !== GAME_STATES.LOBBY) this.state = GAME_STATES.PLAYING;
+        return true;
     }
 
     playCard(playerId, card) {
         if (this.state === GAME_STATES.LOBBY) return false;
+        if (this.awaiting_color) return false;
 
         const playerIdx = this.players.findIndex((p) => p.id === playerId);
         if (playerIdx !== this.current_player) return false;
@@ -149,7 +193,7 @@ class MonoGame {
         if (!player.hand.includes(card)) return false;
 
         const topCard = this.discard[this.discard.length - 1];
-        if (!this._isPlayable(topCard, card)) {
+        if (!topCard || !this._isPlayable(topCard, card)) {
             return false; // Reject illegal move
         }
 
@@ -169,6 +213,7 @@ class MonoGame {
 
         if (card[0] === "s") {
             skip = 0; // Pause for color pick
+            this.awaiting_color = true;
             if (card[1] === "p") {
                 this.state = "p4"; // Visual state
                 this.plus += this.plus !== 1 ? 4 : 3;
@@ -181,6 +226,8 @@ class MonoGame {
                 skip = 2;
             } else if (card[1] === "r") {
                 this.reversed = !this.reversed;
+                // With two players a Reverse acts like a Skip: the player goes again.
+                if (this.players.length === 2) skip = 2;
             }
         }
 
@@ -189,19 +236,25 @@ class MonoGame {
     }
 
     pickColor(playerId, color) {
-        // Validation
-        if (this.players[this.current_player].id !== playerId) return;
+        if (!this.awaiting_color) return false;
+
+        const current = this.players[this.current_player];
+        if (!current || current.id !== playerId) return false;
+        if (!["r", "g", "b", "y"].includes(color)) return false;
+
         const top = this.discard[this.discard.length - 1];
-        if (top[0] !== "s") return; // Can't pick color if not wild
+        if (!top || top[0] !== "s" || top.length !== 3) return false;
 
         this.discard[this.discard.length - 1] = top + color;
+        this.awaiting_color = false;
         this._nextTurn(1);
+        return true;
     }
 
     // --- Bot AI ---
     getBotMove() {
         const current = this.players[this.current_player];
-        if (!current.bot) return null;
+        if (!current || !current.bot) return null;
 
         return {
             playerId: current.id,
@@ -213,7 +266,13 @@ class MonoGame {
         if (this.state === GAME_STATES.LOBBY) return null;
 
         const current = this.players[this.current_player];
-        if (!current.bot) return null;
+        if (!current || !current.bot) return null;
+
+        // A human may have disconnected while a wild was waiting for a color.
+        if (this.awaiting_color) {
+            this.pickColor(current.id, this._botPickColor(current.hand));
+            return { played: true };
+        }
 
         const topCard = this.discard[this.discard.length - 1];
         let played = false;
@@ -281,6 +340,7 @@ class MonoGame {
 
         player.hand = player.hand.filter((c) => c !== card);
         this.discard.push(card + color);
+        this.awaiting_color = false;
 
         if (isStacking || card[1] === "p") {
             this.state = "p4";
@@ -293,6 +353,8 @@ class MonoGame {
     }
 
     _setupDeck() {
+        this.cardTokens = new Map();
+
         let deck = [];
         ["r", "g", "b", "y"].forEach((color) => {
             [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, "p", "s", "r"].forEach((type) => {
@@ -304,11 +366,17 @@ class MonoGame {
             deck.push("sp" + i);
             deck.push("sc" + i);
         }
+
         this.deck = shuffle(deck);
-        this.discard = [this.deck.pop()];
-        while (this.discard[this.discard.length - 1][0] === "s") {
-            this.discard.push(this.deck.pop());
+
+        // Start on a number card so no opening action has to be resolved.
+        this.discard = [];
+        let start = this.deck.pop();
+        while (start && (start[0] === "s" || !/[0-9]/.test(start[1]))) {
+            this.discard.push(start);
+            start = this.deck.pop();
         }
+        if (start) this.discard.push(start);
     }
 
     _dealCards() {
@@ -327,17 +395,22 @@ class MonoGame {
 
     _nextTurn(skip = 1) {
         if (skip === 0) return; // Waiting for color pick
+        this.drawn_this_turn = false;
         const dir = this.reversed ? -skip : skip;
         this.current_player = mod(this.current_player + dir, this.players.length);
     }
 
     _giveCards(playerIdx, count) {
         if (this.deck.length < count) this._recycleDiscard();
+        if (this.deck.length === 0) return;
+
         const cards = this.deck.splice(-count);
         this.players[playerIdx].hand.push(...cards);
     }
 
     _isPlayable(topCard, card) {
+        if (!topCard || !card) return false;
+
         // Handle Draw 4 State (Must play Draw 4 to stack)
         if (this.state === "p4") {
             return card.substring(0, 2) === "sp";
@@ -352,13 +425,70 @@ class MonoGame {
         // 3. Normal State
         if (card[0] === "s") return true;
 
-        let activeTop = topCard;
-        if (activeTop.length === 4) {
-            activeTop = activeTop[3] + activeTop.substring(1);
-        }
+        // A wild on the discard pile only carries the chosen color; its type
+        // character ("c" or "p") must not be matched.
+        const activeColor = topCard[0] === "s" ? topCard[3] : topCard[0];
+        const activeType = topCard[0] === "s" ? null : topCard[1];
 
         // Match Color OR Match Type/Number
-        return card[0] === activeTop[0] || card[1] === activeTop[1];
+        return card[0] === activeColor || (activeType !== null && card[1] === activeType);
+    }
+
+    _tokenFor(card) {
+        if (typeof card !== "string" || card.length < 3) return "";
+
+        const base = card.substring(0, 3);
+        let token = this.cardTokens.get(base);
+        if (!token) {
+            // Prefix with a letter so the token is a valid CSS <custom-ident>
+            // for view-transition-name (a raw hex string can start with a digit).
+            token = "c" + randomBytes(8).toString("hex");
+            this.cardTokens.set(base, token);
+        }
+        return token;
+    }
+
+    // The only state that leaves the server. Opponents get card counts and
+    // opaque tokens, never card faces; the draw pile is never serialized.
+    stateFor(playerId) {
+        const self = this.players.find((p) => p.id === playerId);
+        const top = this.discard[this.discard.length - 1];
+
+        // Opaque tokens for the next few cards let the deck stack animate into
+        // a hand without ever revealing the cards themselves.
+        const deckTokenCount = Math.min(this.plus + 1, this.deck.length);
+        const deckTopTokens = [];
+        for (let i = 0; i < deckTokenCount; i++) {
+            deckTopTokens.push(this._tokenFor(this.deck[this.deck.length - 1 - i]));
+        }
+
+        return {
+            id: this.id,
+            name: this.name,
+            state: this.state,
+            current_player: this.current_player,
+            reversed: this.reversed,
+            plus: this.plus,
+            awaiting_color: this.awaiting_color,
+            // The client only needs the visible top; the rest of the pile is
+            // public knowledge but not useful to send on every move.
+            discard: top ? [top] : [],
+            discardToken: this._tokenFor(top),
+            deckTopTokens,
+            players: this.players.map((p) => {
+                const isSelf = self && p.id === self.id;
+                return {
+                    id: p.id,
+                    name: p.name,
+                    ready: p.ready,
+                    bot: p.bot,
+                    score: p.score,
+                    handCount: p.hand.length,
+                    hand: isSelf ? p.hand.slice() : undefined,
+                    handTokens: p.hand.map((card) => this._tokenFor(card)),
+                };
+            }),
+        };
     }
 
     _botPickColor(hand) {

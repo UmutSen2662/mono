@@ -82,4 +82,19 @@ const GAME_STATES = {
     ENDED: "e",
 };
 
-module.exports = { AI_NAMES, CARDS, GAME_STATES };
+const MAX_PLAYERS = 4;
+const MAX_ROOMS = 200;
+const MAX_NAME_LENGTH = 20;
+const MAX_ROOM_NAME_LENGTH = 40;
+const MAX_PASSWORD_LENGTH = 128;
+
+module.exports = {
+    AI_NAMES,
+    CARDS,
+    GAME_STATES,
+    MAX_PLAYERS,
+    MAX_ROOMS,
+    MAX_NAME_LENGTH,
+    MAX_ROOM_NAME_LENGTH,
+    MAX_PASSWORD_LENGTH,
+};

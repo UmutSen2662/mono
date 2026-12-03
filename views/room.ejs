@@ -2,13 +2,25 @@
 <link rel="stylesheet" href="/public/room.css" />
 <script src="/socket.io/socket.io.js"></script>
 <script type="text/javascript" charset="utf-8">
-    const socket = io();
+    const socket = io({ auth: { page: "room" } });
+    let disconnect_timer = null;
     socket.on("disconnect", function () {
-        window.location.href = "/";
+        if (disconnect_timer) clearTimeout(disconnect_timer);
+        disconnect_timer = setTimeout(() => {
+            window.location.href = "/";
+        }, 10000);
+    });
+    socket.on("connect", function () {
+        if (disconnect_timer) {
+            clearTimeout(disconnect_timer);
+            disconnect_timer = null;
+        }
     });
 
     socket.on("reconnect", function (data) {
-        data.room.state = "s";
+        if (data.room.state != "l") {
+            data.replay = true;
+        }
         addToQueue(data);
     });
 
@@ -18,6 +30,7 @@
     let players = [];
     let time = 0;
     let drawn = false;
+    let silent_animation = false;
     const updateQueue = [];
     const card_sounds = [];
     const color_sounds = [];
@@ -40,7 +53,7 @@
     }
 
     function play_card_sound() {
-        if (localStorage.getItem("sound") == 0 || room.state == "s") {
+        if (localStorage.getItem("sound") == 0 || room.state == "s" || silent_animation) {
             return;
         }
         const randomIndex = Math.floor(Math.random() * card_sounds.length);
@@ -51,7 +64,7 @@
     }
 
     function play_color_sound() {
-        if (localStorage.getItem("sound") == 0 || room.state == "s") {
+        if (localStorage.getItem("sound") == 0 || room.state == "s" || silent_animation) {
             return;
         }
         const randomIndex = Math.floor(Math.random() * color_sounds.length);
@@ -111,13 +124,16 @@
         card_backs.forEach((card) => {
             card.remove();
         });
+        last_card = "";
+        drawn = false;
     }
 
     function room_update(data) {
         room = data.room;
         offset = room.players.findIndex((player) => player.id == "<%= session.userId %>");
         update_wait_screen();
-        if (room.state == "s") {
+        const replaying = room.state == "s" || data.replay === true || (room.state != "l" && players.length == 0);
+        if (replaying) {
             start_game();
         }
 
@@ -136,10 +152,12 @@
         }
 
         if (room.state != "l") {
+            silent_animation = replaying;
             static();
             document.startViewTransition(() => {
                 animated();
                 reposition_cards();
+                silent_animation = false;
             });
         }
     }
@@ -203,7 +221,7 @@
             values[3] +
             "deg); " +
             "view-transition-name: " +
-            card.slice(0, 3) +
+            room.discardToken +
             ";";
         c.id = card.slice(0, 3);
         return c;
@@ -236,6 +254,7 @@
         return 0;
     }
     function is_playable(card_id, state) {
+        if (room.awaiting_color) return false;
         if (state == "p4") {
             if (card_id.slice(0, 2) == "sp") {
                 return true;
@@ -256,69 +275,67 @@
         }
         return false;
     }
+    function create_own_card(card, token) {
+        const c = document.createElement("button");
+        c.classList.add("card");
+        c.id = card;
+        c.dataset.token = token;
+
+        const img = document.createElement("img");
+        img.src = "/public/cards/" + card.slice(0, 2) + ".svg";
+        img.draggable = false;
+        img.style.viewTransitionName = token;
+        c.appendChild(img);
+
+        c.onclick = () => play_card(card);
+        return c;
+    }
+
+    function hand_tokens(player) {
+        return player.handTokens || [];
+    }
+
     function handle_play(i) {
         let hand = players[i].hand;
         if (i == offset) {
-            // players hand
-            let no_playable_cards = 0;
-            for (let j = 0; j < hand.childNodes.length; ) {
-                let card = hand.childNodes[j];
-                if (card.id == room.discard.slice(-1)[0]) {
-                    card.remove();
-                } else {
-                    if (offset == room.current_player) {
-                        card.disabled = !is_playable(card.id, room.state);
-                        if (!card.disabled) {
-                            no_playable_cards++;
-                        }
-                    } else {
-                        card.disabled = true;
-                    }
-                    let len = room.players[i].hand.length;
-                    room.players[i].hand = room.players[i].hand.filter((c) => c != card.id);
-                    if (room.players[i].hand.length == len) {
-                        card.remove();
-                    } else {
-                        j++;
-                    }
-                }
-            }
-            room.players[i].hand.forEach((card) => {
-                play_card_sound();
-                let c = document.createElement("button");
-                if (offset == room.current_player) {
-                    c.disabled = !is_playable(card, room.state);
-                    if (!c.disabled) {
-                        no_playable_cards++;
-                    }
-                } else {
-                    c.disabled = true;
-                }
-                c.classList.add("card");
-                c.id = card;
-                c.innerHTML =
-                    `<img src="/public/cards/` +
-                    card.slice(0, 2) +
-                    `.svg" style="view-transition-name: ` +
-                    card +
-                    `;" draggable="false">`;
-                c.onclick = () => play_card(card);
+            // own hand: card ids are safe to receive, tokens drive animations
+            const cards = room.players[i].hand || [];
+            const tokens = hand_tokens(room.players[i]);
+            const wanted = new Set(cards);
 
+            Array.from(hand.childNodes).forEach((card) => {
+                if (!wanted.has(card.id)) card.remove();
+            });
+
+            const existing = new Set(Array.from(hand.childNodes).map((card) => card.id));
+            cards.forEach((card, index) => {
+                if (existing.has(card)) return;
+                play_card_sound();
+
+                const c = create_own_card(card, tokens[index] || card);
                 let j = 0;
-                if (hand.childNodes.length != 0) {
-                    while (j < hand.childNodes.length && sort_hand(hand.childNodes[j].id, card) < 0) {
-                        j++;
-                    }
-                    if (j == hand.childNodes.length) {
-                        hand.appendChild(c);
-                    } else {
-                        hand.insertBefore(c, hand.childNodes[j]);
-                    }
-                } else {
+                while (j < hand.childNodes.length && sort_hand(hand.childNodes[j].id, card) < 0) {
+                    j++;
+                }
+                if (j == hand.childNodes.length) {
                     hand.appendChild(c);
+                } else {
+                    hand.insertBefore(c, hand.childNodes[j]);
                 }
             });
+
+            let no_playable_cards = 0;
+            Array.from(hand.childNodes).forEach((card) => {
+                if (offset == room.current_player && !room.awaiting_color) {
+                    card.disabled = !is_playable(card.id, room.state);
+                    if (!card.disabled) no_playable_cards++;
+                } else {
+                    card.disabled = true;
+                }
+            });
+
             if (
+                !room.awaiting_color &&
                 no_playable_cards == 0 &&
                 room.current_player == offset &&
                 document.getElementById("color_picker").style.display == "none"
@@ -328,30 +345,30 @@
                 document.getElementById("deck").classList.remove("glow");
             }
         } else {
-            // other players hands
-            for (let j = 0; j < hand.childNodes.length; ) {
-                let card = hand.childNodes[j];
-                if (card.id == room.discard.slice(-1)[0].slice(0, 3)) {
-                    card.remove();
-                } else {
-                    let len = room.players[i].hand.length;
-                    room.players[i].hand = room.players[i].hand.filter((c) => c != card.id);
-                    if (room.players[i].hand.length == len) {
-                        card.remove();
-                    } else {
-                        j++;
-                    }
-                }
-            }
-            room.players[i].hand.forEach((card) => {
+            // other players: only opaque tokens arrive, never the card faces
+            const tokens = hand_tokens(room.players[i]);
+            const wanted = new Set(tokens);
+
+            Array.from(hand.childNodes).forEach((card) => {
+                if (!wanted.has(card.id)) card.remove();
+            });
+
+            const existing = new Set(Array.from(hand.childNodes).map((card) => card.id));
+            tokens.forEach((token) => {
+                if (existing.has(token)) return;
                 play_card_sound();
-                let c = document.createElement("div");
+
+                const c = document.createElement("div");
                 c.classList.add("card_back");
-                c.innerHTML =
-                    `<img src="/public/cards/card_back.svg" style="view-transition-name: ` +
-                    card +
-                    `;" draggable="false">`;
-                c.id = card;
+                c.id = token;
+                c.dataset.token = token;
+
+                const img = document.createElement("img");
+                img.src = "/public/cards/card_back.svg";
+                img.draggable = false;
+                img.style.viewTransitionName = token;
+                c.appendChild(img);
+
                 hand.appendChild(c);
             });
         }
@@ -362,10 +379,8 @@
         }
         // color picker
         document.getElementById("color_picker").style.display = "none";
-        if (room.discard.slice(-1)[0].length != 4 && room.discard.slice(-1)[0][0] == "s") {
-            if (offset == room.current_player) {
-                document.getElementById("color_picker").style.display = "grid";
-            }
+        if (room.awaiting_color && offset == room.current_player) {
+            document.getElementById("color_picker").style.display = "grid";
         }
         // discard pile
         let discard = document.getElementById("discard_pile");
@@ -383,10 +398,12 @@
         while (deck.childNodes.length > 0) {
             deck.childNodes[0].remove();
         }
+        const deck_tokens = room.deckTopTokens || [];
         for (let i = 0; i < room.plus + 1; i++) {
             let c = document.createElement("img");
             c.src = "/public/cards/card_back.svg";
-            c.style.viewTransitionName = room.deck.pop();
+            c.style.viewTransitionName =
+                deck_tokens[i] || "deck_" + i + "_" + Math.random().toString(36).slice(2);
             c.draggable = false;
             deck.appendChild(c);
         }
@@ -423,7 +440,7 @@
         for (let i = 0; i < room.players.length; i++) {
             players[i].nameplate.style.display = "flex";
             players[i].nameplate.firstChild.textContent = room.players[i].name;
-            players[i].card_num.textContent = room.players[i].hand.length;
+            players[i].card_num.textContent = room.players[i].handCount;
             if (room.state != "l" && i == room.current_player) {
                 players[i].nameplate.classList.add("active");
             } else {
@@ -435,17 +452,17 @@
             card.style.viewTransitionName = "none";
         });
         document.querySelectorAll(".card").forEach((card) => {
-            if (card.id != room.discard.slice(-1)[0]) {
+            if (card.dataset.token !== room.discardToken) {
                 card.firstChild.style.viewTransitionName = "none";
             } else {
-                card.firstChild.style.viewTransitionName = card.id;
+                card.firstChild.style.viewTransitionName = card.dataset.token;
             }
         });
         document.querySelectorAll(".card_back").forEach((card) => {
-            if (card.id != room.discard.slice(-1)[0].slice(0, 3)) {
+            if (card.dataset.token !== room.discardToken) {
                 card.firstChild.style.viewTransitionName = "none";
             } else {
-                card.firstChild.style.viewTransitionName = card.id;
+                card.firstChild.style.viewTransitionName = card.dataset.token;
             }
         });
         // plus display
@@ -507,7 +524,7 @@
         }
     }
     function deck() {
-        if (room.current_player != offset || drawn) {
+        if (room.current_player != offset || drawn || room.awaiting_color) {
             return;
         }
         drawn = true;
@@ -557,7 +574,11 @@
                     };
                 }
             }
-            div.innerHTML = "<span> " + player.name + " </span> <span> " + player.score + " </span>";
+            const name = document.createElement("span");
+            name.textContent = " " + player.name + " ";
+            const score = document.createElement("span");
+            score.textContent = " " + player.score + " ";
+            div.append(name, score);
             player_list.appendChild(div);
         });
         if (room.players.length < 4 && room.state == "l") {
@@ -571,7 +592,7 @@
         let ready_button = document.getElementById("ready_button");
         if (room.state != "l") {
             ready_button.disabled = true;
-        } else if (room.players.length < 2) {
+        } else if (room.players.length < 2 || !room.players[offset]) {
             ready_button.disabled = true;
         } else if (room.players[offset].ready) {
             ready_button.disabled = true;
@@ -581,10 +602,13 @@
     }
 
     function play_card(card) {
+        if (room.awaiting_color) return;
         drawn = false;
-        players[offset].hand.childNodes.forEach((c) => {
-            c.disabled = true;
-        });
+        if (players[offset]) {
+            players[offset].hand.childNodes.forEach((c) => {
+                c.disabled = true;
+            });
+        }
         socket.emit("play_card", card);
     }
 </script>

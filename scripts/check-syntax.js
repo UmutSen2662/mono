@@ -10,7 +10,7 @@ function jsFiles(dir) {
     });
 }
 
-const files = ["server.js", ...jsFiles("src")];
+const files = ["server.js", ...jsFiles("src"), ...jsFiles("test")];
 
 for (const file of files) {
     execFileSync(process.execPath, ["--check", file], { stdio: "inherit" });

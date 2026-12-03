@@ -29,12 +29,13 @@ if (!SESSION_SECRET) {
 
 // Trust Caddy
 app.set("trust proxy", 1);
+app.disable("x-powered-by");
 
 // --- Middleware ---
 const sessionMiddleware = session({
     secret: SESSION_SECRET || "dev-only-insecure-secret",
-    resave: true,
-    saveUninitialized: true,
+    resave: false,
+    saveUninitialized: false,
     cookie: {
         maxAge: 24 * 60 * 60 * 1000,
         secure: process.env.COOKIE_SECURE === "true",
@@ -43,8 +44,12 @@ const sessionMiddleware = session({
     },
 });
 
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use((req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    next();
+});
+app.use(express.json({ limit: "16kb" }));
 app.use("/public", express.static(path.join(__dirname, "public")));
 app.use(sessionMiddleware);
 

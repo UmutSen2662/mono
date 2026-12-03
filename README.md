@@ -2,24 +2,25 @@
 
 Mono is a real-time multiplayer card game inspired by UNO. Create a room, share
 the link, and play with friends or AI bots in the browser. The server keeps the
-game state and broadcasts every move over Socket.io; the rules engine handles
-draws, skips, reversals, wilds, and penalty stacking.
+game state and sends each player a filtered view of it over Socket.io; the rules
+engine handles draws, skips, reversals, wilds, and penalty stacking.
 
 No account needed. Pick a name, create a room, and set a password if you want
 one.
 
 **[Play it live](https://mono.umutsen.dev)** — works in any modern browser
 
-![Mono game table](docs/screenshot.webp)
+![Mono game table](docs/screenshots/02-game.webp)
 
-*The game table, with AI opponents and a stacked draw pile.*
+*The game table, with your hand, hidden opponents, and the shared discard pile.*
 
 ## What it does
 
 - **Runs rooms without accounts.** Players pick a display name, create a room,
   and share its link. Room passwords are optional and checked on the server.
-- **Plays in real time.** Socket.io sends the full room state after every move,
-  so hands, turns, scores, and the discard pile stay in sync.
+- **Plays in real time.** Socket.io sends each player a room snapshot after
+  every move. Hidden information stays on the server: opponents' hands arrive
+  as card counts and opaque animation tokens, and the draw pile is never sent.
 - **Fills seats with bots.** Add or remove AI players in the lobby. Bots choose
   a valid card, pick a color for wilds, and pause briefly before moving so the
   table stays readable.
@@ -28,14 +29,18 @@ one.
 - **Keeps a win count.** Each room tracks wins for the current session and
   returns to the lobby after a round ends.
 - **Replaces disconnected players.** A dropped human seat is played by a bot;
-  the room is removed when the last human leaves.
+  the room is removed when the last human leaves. A second open room tab keeps
+  the seat human until the last one disconnects.
 - **Adds sound and music.** Toggle both from the corner controls.
 
 ## How it works
 
 Express serves the lobby and game pages as EJS templates. A Socket.io
-connection joins the player's room and sends `room_update` events whenever the
-state changes.
+connection joins the player's room and receives a `room_update` whenever the
+state changes. The controller serializes a separate payload per socket with
+`MonoGame.stateFor(playerId)`, so a player only receives their own hand; other
+players are represented by a card count and stable opaque tokens used for
+animations.
 
 `RoomManager` keeps the live rooms in memory. Each room is a `MonoGame`
 instance that owns the deck, hands, turn order, scores, and the current rule
@@ -55,7 +60,8 @@ A room disappears when its last human player leaves or the server restarts.
 Room passwords are checked on the server and kept as salted hashes; the
 password is never added to the room URL or sent in the room state. They are
 still a casual deterrent rather than strong access control: rooms are listed
-publicly and there is no rate limiting.
+publicly. Room creation and joins have small in-memory rate limits, but those
+limits are per process and reset when the server restarts.
 
 ## Getting started
 
@@ -74,6 +80,10 @@ npm start
 
 The app opens at http://localhost:3000. Open it in two browser windows to test a
 multiplayer room, or add a bot in the lobby.
+
+![Mono room lobby with two AI players](docs/screenshots/01-lobby.webp)
+
+*The room lobby, with two bots filling the other seats.*
 
 For local development you can skip `.env`; the server falls back to an insecure
 development secret. Production requires a real `SESSION_SECRET`.
@@ -102,15 +112,22 @@ terminates HTTPS and set `COOKIE_SECURE=true`.
 
 ## Development
 
-Mono has no automated game tests yet. The check runs a syntax pass over the
-server and source files:
+Mono has a test suite for the game engine plus an end-to-end test that starts
+the server, joins two sockets, and checks that each player receives only their
+own hand and no draw pile:
+
+```bash
+npm test
+```
+
+The check script runs a syntax pass over the server and source files:
 
 ```bash
 npm run check
 ```
 
-CI runs `npm ci` and `npm run check` on every push to `main` and on pull
-requests. The workflow is in
+CI runs `npm ci`, `npm run check`, and `npm test` on every push to `main` and on
+pull requests. The workflow is in
 [.github/workflows/ci.yml](.github/workflows/ci.yml).
 
 ### Tech stack
@@ -124,12 +141,13 @@ requests. The workflow is in
 
 ## Project status
 
-Mono is an earlier project, feature-complete and kept online as a showcase. It
-is not actively developed.
+Mono is an earlier project, feature-complete and kept online as a showcase with
+light maintenance.
 
 Known limits: rooms and scores are in memory, there are no accounts or
 persistence, room passwords are a deterrent rather than strong access control,
-and there is no automated test suite for the game rules.
+and the rate limits and session store are in memory, so the app is designed for
+a single instance.
 
 ## Not affiliated with UNO
 
